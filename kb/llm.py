@@ -29,6 +29,7 @@ from . import config
 _CACHE_FILE = config.CACHE_DIR / "llm_cache.jsonl"
 _lock = threading.Lock()
 _cache: dict[str, dict] | None = None
+_last_call = 0.0
 
 
 @dataclass
@@ -247,15 +248,24 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
         return row["text"]
 
     fn = _PROVIDERS[provider]
+    min_interval = float(os.getenv("LLM_MIN_INTERVAL", "0"))
+    if provider != "stub" and min_interval > 0:
+        global _last_call
+        with _lock:
+            gap = min_interval - (time.time() - _last_call)
+            if gap > 0:
+                time.sleep(gap)
+            _last_call = time.time()
     t0 = time.time()
-    for attempt in range(4):
+    for attempt in range(5):
         try:
             text, tin, tout = fn(model, system, prompt, max_tokens)
             break
         except Exception as exc:  # retry transient errors with backoff
-            if attempt == 3 or provider == "stub":
+            if attempt == 4 or provider == "stub":
                 raise
-            wait = 2 ** attempt * 3
+            msg = str(exc).lower()
+            wait = 15 * (attempt + 1) if ("429" in msg or "rate" in msg) else 2 ** attempt * 3
             print(f"  [llm] {type(exc).__name__}: {str(exc)[:120]} -> retry in {wait}s")
             time.sleep(wait)
     sec = time.time() - t0

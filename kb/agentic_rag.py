@@ -85,8 +85,27 @@ def judge(question: str, evidence: dict[str, dict], history: list[dict]) -> dict
     """Ask the fast model for a sufficiency verdict + next action. Always returns a dict with
     keys sufficient (bool), missing (str), action (str), arg (str)."""
     # Part 3 — TODO: build the prompt (question, evidence, previous actions), call llm.chat with
-    raise NotImplementedError("TODO(Part 3): build the prompt (question, evidence, previous actions), call llm.chat with")
+    prev = ", ".join(f"{t['action']}({t['arg']})" for t in history) or "none"
+    prompt = f"Question: {question}\nPrevious actions: {prev}\n\nEvidence:\n{_context(evidence)}"
 
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="fast", max_tokens=250)
+
+    data = llm.parse_json(raw, default={})
+
+    if not isinstance(data, dict):
+        data = {}
+
+    sufficient = bool(data.get("sufficient", False))
+    action = data.get("action")
+    if sufficient or action not in ("answer", "search", "open_page", "follow_links"):
+        action = "answer"
+
+    return {
+        "sufficient": sufficient,
+        "missing": str(data.get("missing", "")),
+        "action": action,
+        "arg": str(data.get("arg", "")),
+    }
 
 def answer(question: str, max_steps: int = 4) -> dict:
     """Run the loop. Returns {answer, pages, steps, sufficient, trace, context_tokens}.
@@ -99,8 +118,29 @@ def answer(question: str, max_steps: int = 4) -> dict:
        signal for *selective generation* (you may abstain when it is False).
     """
     # Part 3 — TODO: implement the loop described above
-    raise NotImplementedError("TODO(Part 3): implement the loop described above")
+    evidence = {item["id"]: item for item in tool_search(question)}
+    trace = []
+    for _ in range(max_steps):
+        verdict = judge(question, evidence, trace)
+        trace.append(verdict)
+        if verdict["action"] == "answer" or verdict["action"] not in TOOLS: 
+            break
+        new_items = TOOLS[verdict["action"]](verdict["arg"])
+        added = 0
+        for item in new_items:
+            if item["id"] not in evidence:
+                evidence[item["id"]] = item
+                added += 1
+        verdict["added"] = added
+        if added == 0:
+            break
+    
+    ctx = _context(evidence)
+    ans = generate(question, ctx) 
+    sufficient = bool(trace and trace[-1]["sufficient"])
+    pages = list(dict.fromkeys(c["slug"] for c in evidence.values()))
 
+    return {"answer": ans, "pages": pages, "steps": len(trace), "sufficient": sufficient, "trace": trace, "context_tokens": llm.approx_tokens(ctx)}
 
 if __name__ == "__main__":
     q = " ".join(sys.argv[1:]) or "Can I use the 3D view together with map mode?"
